@@ -1,0 +1,29 @@
+{
+  "name": "hitogashima-summer",
+  "version": "1.0.0",
+  "description": "盛夏離島・日都ヶ島 — procedural three.js diorama in a single HTML file",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "build:min": "node tools/build.mjs --minify",
+    "fonts": "python3 tools/make_fonts.py",
+    "shot": "node tools/shot.mjs",
+    "views": "node tools/views.mjs",
+    "check": "node tools/offline_check.mjs",
+    "serve": "python3 -m http.server 8765 --directory dist"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "private": true,
+  "type": "module"
+}

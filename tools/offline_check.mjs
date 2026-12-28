@@ -172,6 +172,8 @@ const afterStart = await page.evaluate(() => ({
   overlayPointerEvents: getComputedStyle(document.getElementById('overlay')).pointerEvents,
   locked: document.pointerLockElement === document.getElementById('stage'),
 }));
+// 指针锁定生效瞬间不应出现视角跳变
+const startPose = await fp();
 
 // M 键切换程序化环境音
 await page.keyboard.press('KeyM');
@@ -267,6 +269,7 @@ const inspectOpen = await page.evaluate(() => ({
   title: document.getElementById('inspect-title').textContent,
   frozen: window.__scene.getFP().inspect,
 }));
+await page.waitForTimeout(260);
 await snapFast(page, 'inspect-card.png');
 await page.keyboard.press('KeyE');
 await page.waitForFunction(() => !document.getElementById('prompt').classList.contains('off'), null, { timeout: 5000 });
@@ -412,6 +415,7 @@ const checks = {
   anomalyOk: anomaly.active && anomaly.count >= 1 && anomaly.pulse > 0.9,
   startMenu: startup.state === 'start' && startup.overlayVisibility === 'visible' && startup.startBtn && startup.orbitBtn,
   fpStarted: afterStart.state === 'playing' && afterStart.mode === 'fp' && afterStart.hudDisplay === 'block' && afterStart.overlayPointerEvents === 'none' && afterStart.fov > 60
+    && Math.abs(startPose.yaw - 1.12) < 0.02 && Math.abs(startPose.pitch + 0.02) < 0.02
     && noLockPlaying.state === 'playing' && noLockPlaying.mode === 'fp' && !noLockPlaying.locked,
   muteWorks: muteOff.enabled === false && muteOff.toast === '環境音：オフ' && muteOn.enabled === true && muteOn.toast === '環境音：オン',
   lookWorks: lookOk && dragOk,
@@ -449,6 +453,7 @@ const report = {
   anomaly,
   startup,
   afterStart,
+  startPose,
   mute: { off: muteOff, on: muteOn },
   look: { yaw0, yawAfter: afterLook.yaw, pitchAfter: afterLook.pitch },
   walk: { x: walk.x, z: walk.z, moved: +Math.hypot(walk.x - 17.5, walk.z - 5.7).toFixed(2) },

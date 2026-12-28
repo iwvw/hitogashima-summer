@@ -68,6 +68,7 @@ export class FirstPersonController {
     this.dragging = false;
     this.lastMX = 0;
     this.lastMY = 0;
+    this.lockAt = -1e9;
     this.touchMode = prefersTouch(params);
     this.joy = { id: null, ox: 0, oy: 0, x: 0, y: 0, mag: 0 };
     this.lookTouch = { id: null, x: 0, y: 0 };
@@ -109,11 +110,21 @@ export class FirstPersonController {
       this.hideJoystick();
     });
 
-    // 指针锁定下的视角：直接消费 movementX/movementY
+    // 指针锁定下的视角：消费 movementX/movementY，并丢弃锁定瞬间浏览器回中产生的跳变
+    document.addEventListener('pointerlockchange', () => {
+      if (document.pointerLockElement === canvas) this.lockAt = performance.now();
+    });
     document.addEventListener('mousemove', (e) => {
       if (!this.active || this.frozen) return;
       if (document.pointerLockElement === canvas) {
-        this.applyLook(e.movementX || 0, e.movementY || 0, LOOK_SENS);
+        const mx = e.movementX || 0;
+        const my = e.movementY || 0;
+        if (performance.now() - this.lockAt < 180 && (Math.abs(mx) > 50 || Math.abs(my) > 50)) return;
+        this.applyLook(
+          Math.max(-160, Math.min(160, mx)),
+          Math.max(-160, Math.min(160, my)),
+          LOOK_SENS,
+        );
       }
     });
     // 指针锁定不可用时的拖拽视角回退：统一用 pointer 事件的坐标差，避免 preventDefault 抑制兼容鼠标事件后丢失转向

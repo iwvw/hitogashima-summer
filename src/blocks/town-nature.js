@@ -110,7 +110,7 @@ function addTree(T, kit, spec) {
   });
 }
 
-const TREES = [
+export const TREES = [
   // ---- T4 神社两侧与后方的浓密树荫（高 11~15m，宽冠 2.3R，高低错落）----
   // 左侧树群：最近一棵退到鸟居左侧，不遮匾额与朱红鸟居
   { x: -19.6, z: -57.3, y: 19.5, h: 14.6, R: 5.0, seed: 301, sway: 1.05 },

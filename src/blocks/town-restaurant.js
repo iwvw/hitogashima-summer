@@ -766,7 +766,7 @@ function buildOpenings(kit, T) {
   kit.rod('brass', [lx + 0.16, ly + 1.15, -12.02], [lx + 0.16, ly + 1.55, -12.02], 0.022, { seg: 6 });
 
   // 右扇（半开，向店内旋开）
-  const hingeX = 23.3, hingeZ = -12.12, openAng = -0.62;
+  const hingeX = 23.3, hingeZ = -12.12, openAng = -1.56;
   const rk = kit.view(hingeX, ly, hingeZ, openAng);
   // 门扇局部 x ∈ [-1.33, 0]
   rk.box('woodBeam', 0.11, lh, 0.07, -0.055, lh / 2, 0);

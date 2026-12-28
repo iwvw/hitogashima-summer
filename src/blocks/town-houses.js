@@ -18,7 +18,7 @@ import {
 } from './town-common.js';
 
 // 各层台地上的民居落点。local 坐标：正面朝 +z，x 为面宽方向，z 为进深方向。
-const HOUSES = [
+export const HOUSES = [
   // ---------------- T1 (y = 4.2) ----------------
   {
     id: 'H1', x: 15.9, z: -31.25, y: 4.2, w: 7.4, d: 6.0, ry: -0.02, floors: 1,

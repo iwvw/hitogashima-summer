@@ -24,7 +24,7 @@ export function createXxx(ctx) {
 
 - `ctx` 提供：`ctx.THREE`、`ctx.scene`、`ctx.camera`、`ctx.renderer`、`ctx.controls`、`ctx.root`、`ctx.mats`（共享材质）、`ctx.palette`（色板）、`ctx.post`、`ctx.lights`、`ctx.time`、`ctx.dt`、`ctx.params`、`ctx.layers`、`ctx.anchors`、`ctx.anomaly`、`ctx.onUpdate(fn)`。也可以直接 import `three` 和 `core` 工具。
 - `update(t, dt, ctx)`：`t` 为秒（动画时间），`dt` 为帧间隔。当页面处于冻结截图模式 `?freeze=1` 时 `dt=0`，所以**不要用 `performance.now()` 或 `Date.now()` 驱动动画**，必须使用 `t` 与累计的 `dt`。位置、旋转等随时间变化优先写成 `t` 的函数（如 `sin(t * k)`），保证冻结截图一致。
-- 不创建新的 WebGLRenderer、不修改 `scene.background`、不创建 OrbitControls、不添加 DOM 元素或界面。
+- 不创建新的 WebGLRenderer、不修改 `scene.background`、不创建 OrbitControls、不添加 DOM 元素或界面（第一人称 HUD 与菜单由 `src/template.html` 和 `src/game/` 统一提供，各区块模块不要自行创建 DOM）。
 - 可以使用 `THREE.PointLight`，但总数控制在 8 盏以内、距离/衰减合理，不要开点光源阴影。
 
 ## 2. 世界坐标（详见 `src/core/constants.js`）
@@ -52,7 +52,7 @@ export function createXxx(ctx) {
 - 细而干净的描边由主代理的后期管线统一处理：实体网格正常 `castShadow=true, receiveShadow=true` 即可；**透明材质（玻璃、水、光晕、粒子）、文字贴片、天空/云不要描边**，创建时设置 `opts.noOutline` 或 `mesh.userData.noOutline = true`（`signBoard` 已自动处理文字面）。透明材质用 `depthWrite:false`。
 - 表面要有细节层次：木板、瓦片、混凝土、锈迹、盐渍、手写漆字等，通过 canvas 纹理与几何叠层实现，避免单一纯色大平面。
 - 所有场景内文字必须是**纯正日语**；字号大、清晰、可读。用 `signTexture / signBoard`（自动优先使用内嵌字体 `IslandJP` 圆体、`IslandDisplay` 粗黑体、`IslandSerif` 明朝体）。文字内容不要出现中文简体或乱码。草图阶段可直接跑 `python3 tools/make_fonts.py` 重新生成字体子集（主代理最终也会重跑）。
-- 不做现代 UI、不做 HUD、不在画面上叠字。
+- 区块内部不做现代 UI、不做 HUD、不在画面上叠字（游戏化 HUD 属于主模板层）。
 - 性能：优先合并重复静态小几何体（`mergedMesh`/`mergeGeo`），树冠、鱼群、卵石等重复元素可用 `InstancedMesh`；场景预算约 1M 三角、800 draw calls 以内。先保证精细度，但别为每一颗碎石建独立 Mesh。
 
 ## 4. 工具速查（`src/core/utils.js` / `materials.js`）

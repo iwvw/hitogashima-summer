@@ -9,6 +9,10 @@ import { createHarbor } from './blocks/harbor.js';
 import { createTown } from './blocks/town.js';
 import { createInteriors } from './blocks/interiors.js';
 import { createAtmosphere } from './blocks/atmosphere.js';
+import { createHUD } from './game/ui.js';
+import { FirstPersonController, prefersTouch } from './game/player.js';
+import { createAudio } from './game/audio.js';
+import { zoneAt, findPOI, POIS, sampleGround, canStand } from './game/world.js';
 
 const params = new URLSearchParams(location.search);
 const frozen = params.get('freeze') === '1';
@@ -16,7 +20,11 @@ const fastMode = params.get('fast') === '1';
 const probeMode = params.get('probe') === '1';
 const fastScale = Math.max(0.4, Math.min(1, parseFloat(params.get('q') || '0.68')));
 let needsRender = true;
-const presetName = params.get('view') || 'hero';
+const viewParam = params.get('view');
+const modeParam = params.get('mode');
+const fpParam = params.get('fp');
+const legacyOrbit = !!viewParam || modeParam === 'orbit';
+const presetName = viewParam || 'hero';
 const initialView = VIEW_PRESETS[presetName] || VIEW_PRESETS.hero;
 
 const renderer = new THREE.WebGLRenderer({
@@ -39,8 +47,20 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x4f9ee8);
 scene.name = 'HitogashimaDiorama';
 
+// 竖屏下保持 hero 等预设视角的横向构图：按宽高比把相机沿视线略微后拉，避免微缩场景两侧被裁掉。
+function narrowFit(pos, target) {
+  const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+  if (aspect >= 0.85) return pos;
+  const k = 1 + (0.85 - aspect) * 0.45;
+  return [
+    target[0] + (pos[0] - target[0]) * k,
+    target[1] + (pos[1] - target[1]) * k,
+    target[2] + (pos[2] - target[2]) * k,
+  ];
+}
+
 const camera = new THREE.PerspectiveCamera(initialView.fov || CAMERA.fov, window.innerWidth / window.innerHeight, CAMERA.near, CAMERA.far);
-camera.position.set(...initialView.pos);
+camera.position.set(...narrowFit(initialView.pos, initialView.target));
 camera.lookAt(initialView.target[0], initialView.target[1], initialView.target[2]);
 
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -189,6 +209,7 @@ async function boot() {
     pointLights.sort((a, b) => a.intensity - b.intensity);
     for (let i = 0; i < pointLights.length - 8; i++) pointLights[i].parent?.remove(pointLights[i]);
   }
+  finishBoot();
   requestAnimationFrame((now) => {
     lastNow = now;
     animate(now);
@@ -198,10 +219,12 @@ async function boot() {
 
 function applyPreset(name) {
   const v = VIEW_PRESETS[name] || VIEW_PRESETS.hero;
-  camera.position.set(...v.pos);
+  camera.position.set(...narrowFit(v.pos, v.target));
   controls.target.set(...v.target);
-  if (v.fov && camera.fov !== v.fov) {
-    camera.fov = v.fov;
+  const nextFov = v.fov || CAMERA.fov;
+  if (camera.fov !== nextFov || camera.near !== CAMERA.near) {
+    camera.fov = nextFov;
+    camera.near = CAMERA.near;
     camera.updateProjectionMatrix();
   }
   controls.update();
@@ -239,6 +262,283 @@ controls.addEventListener('change', () => {
 let lastNow = performance.now();
 let frame = 0;
 
+// ---------------------------------------------------------------------------
+// 模式与界面状态：loading / start / paused / playing / orbit
+// ---------------------------------------------------------------------------
+let appState = 'loading';
+let mode = 'orbit';
+let currentPOI = null;
+let activePOI = null;
+let currentZone = { jp: '日都港', en: 'DAITO PORT' };
+let suppressUnlock = false;
+let pointerWasLocked = false;
+
+const canvasEl = renderer.domElement;
+const audio = createAudio();
+const fp = new FirstPersonController({ camera, canvas: canvasEl, audio, params });
+const hud = createHUD({
+  onStart: () => startFP({ lockPointer: true, gesture: true }),
+  onOrbit: () => enterOrbit(),
+  onResume: () => resumeFP(),
+  onRestart: () => startFP({ reset: true, lockPointer: true, gesture: true }),
+  onPause: () => pauseFP(),
+  onMobileFP: () => startFP({ gesture: true }),
+  onPromptClick: () => interact(),
+  onCloseInspect: () => closeInspect(),
+});
+
+let orbitSaved = {
+  pos: camera.position.clone(),
+  target: controls.target.clone(),
+  fov: camera.fov,
+};
+
+function saveOrbitView() {
+  orbitSaved = {
+    pos: camera.position.clone(),
+    target: controls.target.clone(),
+    fov: camera.fov,
+  };
+}
+
+function requestPointerLock() {
+  if (fp.touchMode) return;
+  if (document.pointerLockElement === canvasEl) return;
+  try {
+    const ret = canvasEl.requestPointerLock && canvasEl.requestPointerLock();
+    if (ret && typeof ret.catch === 'function') ret.catch(() => {});
+  } catch {}
+}
+
+function releasePointerLock() {
+  if (document.pointerLockElement === canvasEl) {
+    suppressUnlock = true;
+    try { document.exitPointerLock && document.exitPointerLock(); } catch { suppressUnlock = false; }
+  }
+}
+
+document.addEventListener('pointerlockchange', () => {
+  const locked = document.pointerLockElement === canvasEl;
+  if (locked) {
+    pointerWasLocked = true;
+    suppressUnlock = false;
+    return;
+  }
+  const wasSuppressed = suppressUnlock;
+  suppressUnlock = false;
+  const hadLock = pointerWasLocked;
+  pointerWasLocked = false;
+  if (hadLock && !wasSuppressed && mode === 'fp' && appState === 'playing' && !activePOI) {
+    pauseFP();
+  }
+});
+
+function setAppState(state) {
+  appState = state;
+  hud.setState(state);
+  needsRender = true;
+}
+
+function updateHUD(dt = 0) {
+  if (mode !== 'fp') return;
+  hud.updateCompass(fp.yaw);
+  const zone = zoneAt(fp.x, fp.z);
+  if (zone.jp !== currentZone.jp) {
+    currentZone = zone;
+    hud.setZone(zone);
+  }
+  if (appState !== 'playing') {
+    currentPOI = null;
+    hud.setPrompt(null);
+    return;
+  }
+  currentPOI = findPOI(fp.x, fp.z, fp.yaw);
+  hud.setPrompt(activePOI ? null : currentPOI);
+  audio.update(dt, { zoneEn: zone.en, time: ctx.time });
+}
+
+function startFP({ reset = false, lockPointer = false, gesture = false } = {}) {
+  if (mode === 'orbit') saveOrbitView();
+  if (activePOI) closeInspect(true);
+  if (gesture) audio.start();
+  mode = 'fp';
+  controls.enabled = false;
+  hud.root.dataset.clean = '0';
+  canvasEl.style.cursor = 'crosshair';
+  fp.activate({ reset });
+  currentZone = { jp: '', en: '' };
+  setAppState('playing');
+  updateHUD(0);
+  if (lockPointer) requestPointerLock();
+  needsRender = true;
+}
+
+function pauseFP() {
+  if (appState !== 'playing' || mode !== 'fp') return;
+  if (activePOI) closeInspect(true);
+  fp.setFrozen(true);
+  releasePointerLock();
+  canvasEl.style.cursor = '';
+  setAppState('paused');
+}
+
+function resumeFP() {
+  if (mode !== 'fp' || appState !== 'paused') return;
+  if (fp.touchMode) {
+    startFP({ gesture: true });
+  } else {
+    startFP({ gesture: true, lockPointer: true });
+  }
+}
+
+function enterOrbit() {
+  if (activePOI) closeInspect(true);
+  if (mode === 'orbit' && appState === 'orbit') {
+    // 已在俯瞰状态，只需恢复提示
+    hud.root.dataset.clean = '0';
+    return;
+  }
+  if (mode === 'fp') {
+    releasePointerLock();
+    fp.deactivate();
+  }
+  mode = 'orbit';
+  controls.enabled = true;
+  canvasEl.style.cursor = 'grab';
+  const saved = orbitSaved;
+  camera.rotation.order = 'XYZ';
+  camera.position.copy(saved.pos);
+  controls.target.copy(saved.target);
+  const lensChanged = Math.abs(camera.fov - saved.fov) > 0.001 || camera.near !== CAMERA.near;
+  camera.fov = saved.fov;
+  camera.near = CAMERA.near;
+  if (lensChanged) camera.updateProjectionMatrix();
+  controls.update();
+  hud.root.dataset.clean = '0';
+  setAppState('orbit');
+}
+
+function openInspect(poi) {
+  if (!poi || appState !== 'playing' || mode !== 'fp') return;
+  activePOI = poi;
+  fp.setFrozen(true);
+  hud.setPrompt(null);
+  hud.showInspect(poi);
+  audio.click();
+  if (poi.action === 'anomaly') {
+    triggerAnomalyInternal();
+    hud.toast('岸壁に、長い影が伸びた…', 2300);
+  }
+  needsRender = true;
+}
+
+function closeInspect(silent = false) {
+  if (!activePOI) return;
+  activePOI = null;
+  hud.hideInspect();
+  if (mode === 'fp' && appState === 'playing') {
+    fp.setFrozen(false);
+    currentPOI = null; // 强制下一帧重新刷新提示
+  }
+  needsRender = true;
+}
+
+function interact() {
+  if (appState !== 'playing' || mode !== 'fp') return;
+  if (activePOI) {
+    closeInspect();
+    return;
+  }
+  const poi = findPOI(fp.x, fp.z, fp.yaw);
+  if (poi) openInspect(poi);
+}
+
+function triggerAnomalyInternal() {
+  ctx.anomaly.active = true;
+  ctx.anomaly.lastAt = ctx.time;
+  ctx.anomaly.nextAt = ctx.time + 28 + Math.random() * 8;
+  ctx.anomaly.count++;
+  needsRender = true;
+}
+
+function toggleMute() {
+  const on = audio.toggle();
+  hud.toast(on ? '環境音：オン' : '環境音：オフ', 1300);
+}
+
+function onGlobalKeyDown(e) {
+  if (e.repeat) return;
+  const tag = e.target && e.target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  const code = e.code;
+  if (mode === 'fp' && appState === 'playing') {
+    if (code === 'KeyE') {
+      e.preventDefault();
+      interact();
+    } else if (code === 'Escape') {
+      if (activePOI) {
+        e.preventDefault();
+        closeInspect();
+      } else if (document.pointerLockElement !== canvasEl) {
+        e.preventDefault();
+        pauseFP();
+      }
+    } else if (code === 'KeyV') {
+      e.preventDefault();
+      enterOrbit();
+    } else if (code === 'KeyM') {
+      e.preventDefault();
+      toggleMute();
+    }
+  } else if (mode === 'orbit' && appState === 'orbit') {
+    if (code === 'KeyV') {
+      e.preventDefault();
+      startFP({ lockPointer: true, gesture: true });
+    } else if (code === 'KeyM') {
+      e.preventDefault();
+      toggleMute();
+    }
+  } else if (appState === 'paused') {
+    if (code === 'Escape') {
+      e.preventDefault();
+      resumeFP();
+    } else if (code === 'KeyM') {
+      e.preventDefault();
+      toggleMute();
+    }
+  }
+}
+window.addEventListener('keydown', onGlobalKeyDown);
+
+function finishBoot() {
+  if (legacyOrbit) {
+    mode = 'orbit';
+    controls.enabled = true;
+    canvasEl.style.cursor = 'grab';
+    hud.root.dataset.clean = viewParam ? '1' : '0';
+    if (viewParam) {
+      // ?view= 为兼容旧截图工具，保持纯画面、不显示俯瞰提示
+      hud.setState('orbit');
+      appState = 'orbit';
+    } else {
+      setAppState('orbit');
+    }
+  } else if (fpParam) {
+    startFP();
+    const nums = fpParam.split(',').map((v) => parseFloat(v));
+    if (Number.isFinite(nums[0]) && Number.isFinite(nums[1])) {
+      fp.teleport(nums[0], nums[1], Number.isFinite(nums[2]) ? nums[2] : fp.yaw, Number.isFinite(nums[3]) ? nums[3] : fp.pitch);
+    }
+    updateHUD(0);
+    needsRender = true;
+  } else if (params.get('autostart') === '1') {
+    startFP();
+  } else {
+    // 默认展示开始菜单，背景是 hero 视角；玩家点击后进入第一人称
+    setAppState('start');
+  }
+}
+
 function requestRender() {
   needsRender = true;
 }
@@ -250,7 +550,14 @@ function animate(now) {
   const dt = frozen ? 0 : rawDt;
   ctx.dt = dt;
 
-  controls.update();
+  if (mode === 'orbit' && appState !== 'loading') {
+    controls.update();
+  } else if (mode === 'fp' && appState === 'playing' && !activePOI) {
+    fp.update(dt);
+    updateHUD(dt);
+  } else if (mode === 'fp' && appState === 'playing') {
+    updateHUD(dt);
+  }
   if (probeMode) {
     frame++;
     window.__frames = frame;
@@ -289,8 +596,68 @@ window.__scene = {
   post,
   frozen,
   preset: presetName,
+  fp,
+  hud,
+  audio,
+  world: { POIS, zoneAt, findPOI, sampleGround, canStand },
+  enterFP(opts = {}) {
+    const o = typeof opts === 'object' && opts ? opts : {};
+    startFP({ reset: !!o.reset, lockPointer: false, gesture: false });
+    if (Number.isFinite(o.x) && Number.isFinite(o.z)) {
+      fp.teleport(o.x, o.z, Number.isFinite(o.yaw) ? o.yaw : fp.yaw, Number.isFinite(o.pitch) ? o.pitch : fp.pitch, Number.isFinite(o.y) ? o.y : null);
+    }
+    updateHUD(0);
+    needsRender = true;
+  },
+  exitFP() {
+    enterOrbit();
+  },
+  setFP(x, z, yaw, pitch, y) {
+    if (mode !== 'fp') startFP({ gesture: false });
+    fp.teleport(x, z, Number.isFinite(yaw) ? yaw : fp.yaw, Number.isFinite(pitch) ? pitch : fp.pitch, Number.isFinite(y) ? y : null);
+    updateHUD(0);
+    needsRender = true;
+  },
+  getFP() {
+    return {
+      ...fp.getPose(),
+      mode,
+      state: appState,
+      poi: activePOI ? activePOI.id : (currentPOI ? currentPOI.id : null),
+      inspect: !!activePOI,
+      zone: zoneAt(fp.x, fp.z),
+      fov: camera.fov,
+    };
+  },
+  stepFP(seconds = 1, steps = 30) {
+    const dt = seconds / steps;
+    for (let i = 0; i < steps; i++) {
+      if (mode === 'fp' && appState === 'playing' && !activePOI) fp.update(dt);
+      ctx.time += dt;
+      updateHUD(dt);
+    }
+    needsRender = true;
+    return fp.getPose();
+  },
+  openPOI(id) {
+    const poi = POIS.find((p) => p.id === id);
+    if (poi) openInspect(poi);
+    return !!poi;
+  },
+  closeInspect() {
+    closeInspect();
+  },
   setView(name) {
+    if (mode === 'fp') {
+      releasePointerLock();
+      fp.deactivate();
+      mode = 'orbit';
+      controls.enabled = true;
+      hud.root.dataset.clean = '0';
+      setAppState('orbit');
+    }
     applyPreset(name);
+    saveOrbitView();
     needsRender = true;
   },
   setCamera(pos, target, fov) {
@@ -316,11 +683,7 @@ window.__scene = {
     needsRender = true;
   },
   triggerAnomaly() {
-    ctx.anomaly.active = true;
-    ctx.anomaly.lastAt = ctx.time;
-    ctx.anomaly.nextAt = ctx.time + 28 + Math.random() * 8;
-    ctx.anomaly.count++;
-    needsRender = true;
+    triggerAnomalyInternal();
   },
   requestRender() {
     needsRender = true;

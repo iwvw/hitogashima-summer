@@ -29,7 +29,7 @@
 npm install
 npm run fonts     # 按源码实际用字重新生成内嵌日文字体子集
 npm run build     # 生成 dist/index.html
-npm run build:min # 压缩版
+npm run build:min # 压缩版（GitHub Pages 实际发布的版本）
 npm run check     # 无头 Chromium 离线校验：零外部请求、无 UI、交互可用
 ```
 

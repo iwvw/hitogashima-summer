@@ -7,7 +7,7 @@ REPO="iwvw/hitogashima-summer"
 URL="https://iwvw.github.io/hitogashima-summer/"
 
 npm run fonts
-npm run build
+npm run build:min
 mkdir -p docs
 cp dist/index.html docs/index.html
 printf '' > docs/.nojekyll
